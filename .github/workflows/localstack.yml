@@ -1,0 +1,106 @@
+name: LocalStack integration
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+
+permissions:
+  contents: read
+
+jobs:
+  localstack:
+    name: apply / verify / destroy (network module)
+    runs-on: ubuntu-latest
+    env:
+      AWS_ACCESS_KEY_ID: test
+      AWS_SECRET_ACCESS_KEY: test
+      AWS_DEFAULT_REGION: us-east-1
+      AWS_EC2_METADATA_DISABLED: "true"
+      EP: http://localhost:4566
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: hashicorp/setup-terraform@v3
+        with:
+          terraform_wrapper: false
+
+      - name: Start LocalStack (Community)
+        run: |
+          docker run -d --name localstack -p 4566:4566 localstack/localstack:latest
+          echo "Waiting for LocalStack health endpoint..."
+          for i in $(seq 1 60); do
+            if curl -fs "$EP/_localstack/health" > /dev/null; then
+              echo "LocalStack is up."
+              break
+            fi
+            sleep 2
+          done
+          curl -fs "$EP/_localstack/health"
+
+      - name: Terraform init
+        run: terraform -chdir=tests/localstack init -input=false
+
+      - name: Terraform apply (network module)
+        run: terraform -chdir=tests/localstack apply -input=false -auto-approve
+
+      - name: Verify resources via AWS API
+        run: |
+          set -euo pipefail
+          VPC_ID=$(terraform -chdir=tests/localstack output -raw vpc_id)
+          echo "VPC: $VPC_ID"
+
+          CIDR=$(aws --endpoint-url "$EP" ec2 describe-vpcs --vpc-ids "$VPC_ID" \
+            --query 'Vpcs[0].CidrBlock' --output text)
+          echo "VPC CIDR: $CIDR"
+          test "$CIDR" = "10.20.0.0/16"
+
+          SUBNETS=$(aws --endpoint-url "$EP" ec2 describe-subnets \
+            --filters "Name=vpc-id,Values=$VPC_ID" --query 'length(Subnets)')
+          echo "Subnets: $SUBNETS (expect 6: 2 public + 2 app + 2 db)"
+          test "$SUBNETS" -eq 6
+
+          IGW=$(aws --endpoint-url "$EP" ec2 describe-internet-gateways \
+            --filters "Name=attachment.vpc-id,Values=$VPC_ID" \
+            --query 'InternetGateways[0].InternetGatewayId' --output text)
+          echo "IGW: $IGW"
+          case "$IGW" in igw-*) ;; *) echo "no IGW attached"; exit 1;; esac
+
+          NAT_STATE=$(aws --endpoint-url "$EP" ec2 describe-nat-gateways \
+            --filter "Name=vpc-id,Values=$VPC_ID" \
+            --query 'NatGateways[0].State' --output text)
+          echo "NAT gateway state: $NAT_STATE"
+          test "$NAT_STATE" = "available"
+
+          DEFAULT_ROUTES=$(aws --endpoint-url "$EP" ec2 describe-route-tables \
+            --filters "Name=vpc-id,Values=$VPC_ID" \
+            --query "RouteTables[].Routes[?DestinationCidrBlock=='0.0.0.0/0'].GatewayId | []" \
+            --output text)
+          echo "0.0.0.0/0 targets: $DEFAULT_ROUTES"
+          echo "$DEFAULT_ROUTES" | grep -q 'igw-'
+
+          echo "All resource checks passed."
+
+      # The full dev root (ALB + ECS + RDS modules included) planned against
+      # LocalStack's API instead of real AWS: proves the whole configuration
+      # resolves data sources and builds a valid plan without cloud access.
+      - name: Full dev plan against LocalStack
+        env:
+          AWS_ENDPOINT_URL: http://localhost:4566
+        run: |
+          terraform -chdir=envs/dev init -backend=false -input=false
+          terraform -chdir=envs/dev plan -input=false
+
+      - name: Terraform destroy
+        run: terraform -chdir=tests/localstack destroy -input=false -auto-approve
+
+      - name: Verify teardown
+        run: |
+          COUNT=$(aws --endpoint-url "$EP" ec2 describe-vpcs \
+            --filters "Name=tag:Name,Values=t3t-ls-vpc" --query 'length(Vpcs)')
+          echo "Remaining test VPCs: $COUNT"
+          test "$COUNT" -eq 0
+
+      - name: LocalStack logs (on failure)
+        if: failure()
+        run: docker logs localstack --tail 200
