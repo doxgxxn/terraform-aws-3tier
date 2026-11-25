@@ -1,7 +1,7 @@
 # terraform-aws-3tier
 
 [![PR checks](https://github.com/doxgxxn/terraform-aws-3tier/actions/workflows/pr-checks.yml/badge.svg)](https://github.com/doxgxxn/terraform-aws-3tier/actions/workflows/pr-checks.yml)
-[![Deploy](https://github.com/doxgxxn/terraform-aws-3tier/actions/workflows/deploy.yml/badge.svg)](https://github.com/doxgxxn/terraform-aws-3tier/actions/workflows/deploy.yml)
+[![LocalStack integration](https://github.com/doxgxxn/terraform-aws-3tier/actions/workflows/localstack.yml/badge.svg)](https://github.com/doxgxxn/terraform-aws-3tier/actions/workflows/localstack.yml)
 
 AWS 3-tier 웹 인프라(ALB → ECS Fargate → RDS PostgreSQL)를 Terraform으로 구축·운영하는 레포입니다.
 모듈화된 코드 베이스 위에 **dev/prod 환경 분리**, **S3 원격 상태(네이티브 잠금)**, **GitHub OIDC 키리스 CI/CD**,
@@ -46,7 +46,9 @@ flowchart LR
 ├── envs/
 │   ├── dev/              # 비용 최소화: NAT 없음, 단일 AZ RDS, 에페메럴 전제
 │   └── prod/             # 가용성 우선: NAT, Multi-AZ RDS, 태스크 2+, 삭제 보호
-└── .github/workflows/    # pr-checks(품질 게이트+plan 코멘트) / deploy / destroy
+├── tests/
+│   └── localstack/       # LocalStack 통합 테스트 루트 (network 모듈 apply→검증→destroy)
+└── .github/workflows/    # pr-checks(품질 게이트+plan 코멘트) / localstack / deploy / destroy
 ```
 
 ## 핵심 설계 결정
@@ -67,9 +69,13 @@ flowchart LR
 
 ## CI/CD 파이프라인
 
-**PR → main:** `fmt` / `validate`(env·bootstrap 매트릭스) / `tflint`(recommended preset + AWS ruleset) / `tfsec`(MEDIUM+, 루트 모듈별 매트릭스)가 항상 실행됩니다. AWS 자격(레포 변수 `AWS_ROLE_ARN`)이 등록돼 있으면 env별 `terraform plan`이 실행되고 결과가 **PR 코멘트로 업서트**됩니다(env별 스티키 코멘트).
+**PR → main:** `fmt` / `validate`(env·bootstrap 매트릭스) / `tflint`(recommended preset + AWS ruleset) / `tfsec`(MEDIUM+, 루트 모듈별 매트릭스)가 항상 실행됩니다. AWS 자격(레포 변수 `AWS_ROLE_ARN`)이 등록돼 있으면 env별 `terraform plan`이 실행되고 결과가 **PR 코멘트로 업서트**됩니다(env별 스티키 코멘트). 자격 미등록 상태에서는 plan/deploy 잡이 **자동 skip**되어 파이프라인은 비용 0으로 녹색을 유지합니다.
 
 **main 머지:** `deploy.yml`이 dev에 apply → `prod` environment(필수 리뷰어 설정 시 수동 승인 게이트)를 거쳐 prod에 apply. 동시 배포는 `concurrency`로 직렬화됩니다.
+
+### LocalStack 통합 테스트
+
+AWS 계정 없이도 매 PR·푸시마다 인프라가 **실제로 생성되는지**를 검증합니다. CI가 ubuntu 러너에서 LocalStack Community(docker)를 띄우고, `tests/localstack/` 루트로 network 모듈 전체(3계층 서브넷 6개·IGW·NAT·라우트 테이블)를 `terraform apply`한 뒤 AWS CLI(`--endpoint-url`)로 VPC CIDR·서브넷 수·IGW 어태치·NAT 상태·0.0.0.0/0 라우트를 실측 확인하고 `destroy`로 정리합니다. ALB·ECS·RDS는 LocalStack Pro 전용이라 apply 범위에서 의도적으로 제외하는 대신, ALB+ECS+RDS를 포함한 dev 루트 전체를 LocalStack 엔드포인트로 `terraform plan`하여 구성 전체가 클라우드 접근 없이 유효한 plan을 만드는 것까지 확인합니다 — 미지원 리소스를 억지로 강행하지 않고 지원 범위를 명시하는 쪽을 택했습니다.
 
 **철수:** `destroy.yml`(workflow_dispatch)로 환경 단위 teardown — 에페메럴 dev의 비용 통제 수단입니다.
 
