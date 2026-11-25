@@ -1,5 +1,3 @@
-# Apply on merge to main: dev first, then prod behind a protected environment
-# (configure a required reviewer on the `prod` environment for a manual gate).
 name: Deploy
 
 on:
@@ -8,58 +6,53 @@ on:
   workflow_dispatch:
 
 permissions:
-  contents: read
   id-token: write
+  contents: read
 
 concurrency:
   group: deploy
   cancel-in-progress: false
 
+# Both jobs require the GitHub OIDC role from ../../bootstrap. Until the repo
+# variables AWS_ROLE_ARN / TF_STATE_BUCKET are registered, every job here is
+# skipped by design (keyless CI: no long-lived AWS keys in secrets).
 jobs:
-  apply-dev:
-    name: apply (dev)
+  dev:
+    name: apply dev
     if: vars.AWS_ROLE_ARN != ''
     runs-on: ubuntu-latest
-    environment: dev
     steps:
-      - uses: actions/checkout@v7
-
-      - name: Configure AWS credentials (OIDC)
-        uses: aws-actions/configure-aws-credentials@v6
+      - uses: actions/checkout@v4
+      - uses: hashicorp/setup-terraform@v3
+        with:
+          terraform_wrapper: false
+      - uses: aws-actions/configure-aws-credentials@v4
         with:
           role-to-assume: ${{ vars.AWS_ROLE_ARN }}
           aws-region: ap-northeast-2
+      - run: |
+          terraform -chdir=envs/dev init -input=false \
+            -backend-config="bucket=${{ vars.TF_STATE_BUCKET }}"
+          terraform -chdir=envs/dev apply -input=false -auto-approve
 
-      - uses: hashicorp/setup-terraform@v4
-
-      - name: terraform init
-        run: >
-          terraform -chdir=envs/dev init -input=false
-          -backend-config="bucket=${{ vars.TF_STATE_BUCKET }}"
-
-      - name: terraform apply
-        run: terraform -chdir=envs/dev apply -input=false -auto-approve
-
-  apply-prod:
-    name: apply (prod)
-    needs: apply-dev
+  prod:
+    name: apply prod
+    needs: dev
+    if: vars.AWS_ROLE_ARN != ''
     runs-on: ubuntu-latest
+    # Configure required reviewers on the `prod` environment to make this a
+    # manual approval gate.
     environment: prod
     steps:
-      - uses: actions/checkout@v7
-
-      - name: Configure AWS credentials (OIDC)
-        uses: aws-actions/configure-aws-credentials@v6
+      - uses: actions/checkout@v4
+      - uses: hashicorp/setup-terraform@v3
+        with:
+          terraform_wrapper: false
+      - uses: aws-actions/configure-aws-credentials@v4
         with:
           role-to-assume: ${{ vars.AWS_ROLE_ARN }}
           aws-region: ap-northeast-2
-
-      - uses: hashicorp/setup-terraform@v4
-
-      - name: terraform init
-        run: >
-          terraform -chdir=envs/prod init -input=false
-          -backend-config="bucket=${{ vars.TF_STATE_BUCKET }}"
-
-      - name: terraform apply
-        run: terraform -chdir=envs/prod apply -input=false -auto-approve
+      - run: |
+          terraform -chdir=envs/prod init -input=false \
+            -backend-config="bucket=${{ vars.TF_STATE_BUCKET }}"
+          terraform -chdir=envs/prod apply -input=false -auto-approve
