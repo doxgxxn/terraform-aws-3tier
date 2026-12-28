@@ -1,11 +1,14 @@
 # terraform-aws-3tier
 
 [![PR checks](https://github.com/doxgxxn/terraform-aws-3tier/actions/workflows/pr-checks.yml/badge.svg)](https://github.com/doxgxxn/terraform-aws-3tier/actions/workflows/pr-checks.yml)
+[![Security](https://github.com/doxgxxn/terraform-aws-3tier/actions/workflows/security.yml/badge.svg)](https://github.com/doxgxxn/terraform-aws-3tier/actions/workflows/security.yml)
 [![LocalStack integration](https://github.com/doxgxxn/terraform-aws-3tier/actions/workflows/localstack.yml/badge.svg)](https://github.com/doxgxxn/terraform-aws-3tier/actions/workflows/localstack.yml)
 
 AWS 3-tier 웹 인프라(ALB → ECS Fargate → RDS PostgreSQL)를 Terraform으로 구축·운영하는 레포입니다.
 모듈화된 코드 베이스 위에 **dev/prod 환경 분리**, **S3 원격 상태(네이티브 잠금)**, **GitHub OIDC 키리스 CI/CD**,
-**tflint + tfsec 품질 게이트**, **PR plan 코멘트 → main 머지 시 apply** 파이프라인까지 포함합니다.
+그리고 **DevSecOps 파이프라인** — 시크릿 스캔(gitleaks), IaC 스캔(tfsec·trivy·checkov, SARIF→Code Scanning),
+**OPA/Conftest policy-as-code 게이트**, LocalStack 통합 테스트 — 를 포함합니다.
+모든 PR은 보안 게이트를 전부 통과해야 머지됩니다.
 
 ## 아키텍처
 
@@ -46,9 +49,11 @@ flowchart LR
 ├── envs/
 │   ├── dev/              # 비용 최소화: NAT 없음, 단일 AZ RDS, 에페메럴 전제
 │   └── prod/             # 가용성 우선: NAT, Multi-AZ RDS, 태스크 2+, 삭제 보호
+├── policy/
+│   └── terraform/        # OPA/Rego 정책 + 유닛 테스트 (plan JSON을 게이트)
 ├── tests/
 │   └── localstack/       # LocalStack 통합 테스트 루트 (network 모듈 apply→검증→destroy)
-└── .github/workflows/    # pr-checks(품질 게이트+plan 코멘트) / localstack / deploy / destroy
+└── .github/workflows/    # pr-checks / security(스캔+정책) / localstack / deploy / destroy
 ```
 
 ## 핵심 설계 결정
@@ -65,7 +70,57 @@ flowchart LR
 | RDS | db.t4g.micro 단일 AZ, 최종 스냅샷 생략 | Multi-AZ, 7일 백업, 삭제 보호, 최종 스냅샷 |
 | 포지셔닝 | 에페메럴 (apply → 검증 → destroy) | 상시 운영 가정 |
 
-- **tfsec 예외는 전부 근거 주석** — 공개 ALB, 데모용 CMK 미사용 등 의도된 예외는 `#tfsec:ignore:<rule> -- 사유` 형태로 코드에 남겨 스캐너를 끄지 않고 결정을 문서화합니다.
+- **tfsec 예외는 전부 근거 주석** — 공개 ALB, 데모용 CMK 미사용 등 의도된 예외는 `#tfsec:ignore:<rule> -- 사유` 형태로 코드에 남겨 스캐너를 끄지 않고 결정을 문서화합니다. checkov 예외도 같은 원칙으로 `.checkov.yaml`에 사유와 함께 명시합니다.
+
+## 보안 파이프라인 (DevSecOps)
+
+PR 하나가 머지되기까지 거치는 보안 게이트 전체 흐름입니다.
+
+```mermaid
+flowchart LR
+    PR([PR / push]) --> SS["gitleaks<br/>시크릿 스캔 (전체 히스토리)"]
+    PR --> IAC["IaC 스캔<br/>tfsec · trivy · checkov"]
+    PR --> PT["conftest verify<br/>정책 유닛 테스트 15개"]
+    PR --> LS["LocalStack<br/>apply → 실측 검증 → destroy"]
+    IAC -->|SARIF| CS[(GitHub<br/>Code Scanning)]
+    LS --> PLAN["dev 루트 전체 plan JSON"]
+    PLAN --> OPA["OPA/Conftest<br/>policy-as-code 게이트"]
+    SS & IAC & PT & OPA --> MERGE([merge → apply])
+```
+
+### 3중 스캐너 + 정책 게이트
+
+| 레이어 | 도구 | 실패 기준 | 비고 |
+|---|---|---|---|
+| 시크릿 | gitleaks | 누출 1건 | `fetch-depth: 0` — 과거 커밋 포함 전체 히스토리 |
+| IaC 정적 분석 | tfsec | MEDIUM+ | 루트 모듈별 매트릭스 |
+| IaC 정적 분석 | trivy config | HIGH/CRITICAL | 전체 결과는 SARIF로 Code Scanning 탭에 업로드 |
+| IaC 정책 스캔 | checkov | 수용 목록 외 전부 | 예외는 `.checkov.yaml`에 사유 명시 (200개 체크 통과) |
+| Policy-as-Code | OPA/Conftest | deny 1건 | **실제 plan JSON**을 게이트 — 아래 참조 |
+
+### OPA 정책 — 실제 plan을 막는다
+
+정적 스캐너는 HCL을 보지만, `policy/terraform/`의 Rego 정책은 LocalStack을 상대로 생성한
+**dev 루트 전체의 `terraform plan` JSON**(ALB+ECS+RDS 포함)을 검사합니다. 변수·조건식이
+전부 해석된 최종 결과물을 막는 것이라 우회가 없습니다.
+
+- **SG-001** — 80/443 외 포트의 0.0.0.0/0 인그레스 금지
+- **RDS-001/002** — `publicly_accessible` 금지, `storage_encrypted` 강제
+- **ECS-001/002** — privileged 컨테이너 금지, `readonlyRootFilesystem` 강제
+- **NET-001** — 서브넷 `map_public_ip_on_launch` 금지 (public IP는 서비스 레벨에서 명시적으로만)
+- **IAM-001** — `Allow` + `Action:*` + `Resource:*` 인라인 정책 금지
+
+정책 자체도 테스트 대상입니다: `security_test.rego`의 유닛 테스트 15개가 "나쁜 plan은 deny,
+정상 plan은 통과"를 CI에서 증명합니다 (`conftest verify`).
+
+### 코드 레벨 하드닝
+
+- **VPC 기본 SG 잠금** — `aws_default_security_group`을 룰 0개로 채택해 allow-all 기본 동작 제거. LocalStack 테스트가 룰 수 0을 실측 확인.
+- **VPC Flow Logs** — REJECT 트래픽을 CloudWatch로 (고신호·저비용 슬라이스), 30일 보존.
+- **불변 컨테이너** — `readonlyRootFilesystem: true`, 실행/태스크 IAM 롤 분리, 시크릿은 SSM valueFrom 주입만.
+- **RDS** — 저장 시 암호화, 비공개, IAM DB 인증, postgresql/upgrade 로그 CloudWatch 내보내기, 스냅샷 태그 복사.
+- **상태 버킷** — 버저닝 + SSE + 퍼블릭 액세스 차단 + 라이프사이클(비최신 버전 90일, 미완료 멀티파트 7일).
+- **키리스 CI** — OIDC 단기 자격증명, IAM은 `t3t-*` 프리픽스 스코프. 장기 키가 존재하지 않으니 유출될 키도 없습니다.
 
 ## CI/CD 파이프라인
 
@@ -113,6 +168,10 @@ terraform fmt -check -recursive
 terraform -chdir=envs/dev init -backend=false && terraform -chdir=envs/dev validate
 tflint --recursive --config "$(pwd)/.tflint.hcl"
 tfsec envs/dev --minimum-severity MEDIUM
+trivy config . --severity HIGH,CRITICAL
+checkov --config-file .checkov.yaml -d .
+gitleaks git .
+conftest verify --policy policy/terraform   # OPA 정책 유닛 테스트
 ```
 
 ## License
