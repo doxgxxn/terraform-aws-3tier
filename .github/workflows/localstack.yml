@@ -91,7 +91,7 @@ jobs:
 
           DEFAULT_SG_RULES=$(aws --endpoint-url "$EP" ec2 describe-security-groups \
             --filters "Name=vpc-id,Values=$VPC_ID" "Name=group-name,Values=default" \
-            --query 'length(SecurityGroups[0].IpPermissions) + length(SecurityGroups[0].IpPermissionsEgress)')
+            --query 'sum([length(SecurityGroups[0].IpPermissions), length(SecurityGroups[0].IpPermissionsEgress)])')
           echo "Default SG rule count (expect 0 = locked down): $DEFAULT_SG_RULES"
           test "$DEFAULT_SG_RULES" -eq 0
 
