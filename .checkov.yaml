@@ -1,0 +1,43 @@
+# Checkov configuration.
+#
+# Every skip below is a documented risk acceptance for a zero-cost,
+# ephemeral demo stack — not a blanket mute. Remove the relevant line
+# before reusing this code for a production workload.
+
+framework:
+  - terraform
+
+compact: true
+quiet: true
+
+skip-check:
+  # --- No public domain / ACM certificate in the demo ------------------------
+  # The ALB module creates the HTTPS listener, TLS1.2+ policy and HTTP->HTTPS
+  # redirect as soon as certificate_arn is set; without a domain there is
+  # nothing to issue a cert for, so port 80 stays the demo entry point.
+  - CKV_AWS_2    # ALB protocol is HTTPS
+  - CKV_AWS_103  # LB TLS >= 1.2
+  - CKV_AWS_378  # LB doesn't use HTTP
+  - CKV2_AWS_20  # ALB redirects HTTP to HTTPS
+  - CKV_AWS_260  # no 0.0.0.0/0 to port 80 (public web entry by design)
+
+  # --- Customer-managed KMS keys: ~USD 1/month each, AWS-managed keys
+  #     already encrypt these at rest ---------------------------------------
+  - CKV_AWS_145  # S3 KMS encryption (state bucket uses SSE-S3)
+  - CKV_AWS_337  # SSM parameter CMK (SecureString uses alias/aws/ssm)
+  - CKV_AWS_158  # CloudWatch log group CMK
+
+  # --- Paid add-on services out of scope for an ephemeral demo --------------
+  - CKV2_AWS_28  # WAF on public ALB
+  - CKV_AWS_91   # ALB access logging (needs a dedicated S3 bucket)
+  - CKV_AWS_18   # S3 access logging (needs a second bucket)
+  - CKV_AWS_144  # S3 cross-region replication
+  - CKV_AWS_118  # RDS enhanced monitoring (extra CloudWatch cost + IAM role)
+  - CKV_AWS_353  # RDS performance insights (unsupported on db.t4g.micro)
+  - CKV2_AWS_30  # Postgres query logging (needs a custom parameter group)
+
+  # --- Deliberate design decisions ------------------------------------------
+  - CKV_AWS_150  # LB deletion protection: stack must be destroyable (apply->verify->destroy)
+  - CKV2_AWS_62  # S3 event notifications: nothing consumes state-bucket events
+  - CKV_AWS_394  # AZ pinning: demo intentionally takes the first N available AZs per region
+  - CKV_AWS_338  # 1-year log retention: 30 days of REJECT-only flow logs fits a demo; raise for prod

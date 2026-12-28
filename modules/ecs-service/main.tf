@@ -108,6 +108,10 @@ resource "aws_ecs_task_definition" "app" {
       image     = var.container_image
       essential = true
 
+      # Immutable container: a compromised process cannot drop files or
+      # tamper with binaries. Mount a tmpfs volume if the app needs scratch space.
+      readonlyRootFilesystem = var.readonly_root_filesystem
+
       portMappings = [
         {
           containerPort = var.container_port

@@ -31,8 +31,10 @@ provider "aws" {
   skip_requesting_account_id  = true
 
   endpoints {
-    ec2 = "http://localhost:4566"
-    sts = "http://localhost:4566"
+    ec2  = "http://localhost:4566"
+    sts  = "http://localhost:4566"
+    iam  = "http://localhost:4566"
+    logs = "http://localhost:4566"
   }
 }
 
@@ -43,10 +45,11 @@ module "network" {
   vpc_cidr = "10.20.0.0/16"
   az_count = 2
 
-  # NAT enabled on purpose: exercises the EIP/NAT/route code paths that dev
-  # (enable_nat = false) skips.
+  # NAT and flow logs enabled on purpose: exercises the EIP/NAT/route and
+  # flow-log code paths that dev (enable_nat = false) skips.
   enable_nat         = true
   single_nat_gateway = true
+  enable_flow_logs   = true
 
   tags = {
     Test = "localstack"
