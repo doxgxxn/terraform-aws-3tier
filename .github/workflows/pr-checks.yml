@@ -59,6 +59,7 @@ jobs:
         with:
           working_directory: ${{ matrix.dir }}
           additional_args: --minimum-severity MEDIUM
+          github_token: ${{ github.token }}
 
   # Real-AWS plan. Runs only when the repo variable AWS_ROLE_ARN is set
   # (GitHub OIDC role from ../../bootstrap); otherwise the job is skipped so

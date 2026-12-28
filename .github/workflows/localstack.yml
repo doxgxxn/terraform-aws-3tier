@@ -27,7 +27,10 @@ jobs:
 
       - name: Start LocalStack (Community)
         run: |
-          docker run -d --name localstack -p 4566:4566 localstack/localstack:latest
+          # Pinned: the 2026.12+ images abort at startup with "License
+          # activation failed" on unauthenticated CI runners; 2026.11 is the
+          # last Community image that boots without an auth token.
+          docker run -d --name localstack -p 4566:4566 localstack/localstack:2026.11
           echo "Waiting for LocalStack health endpoint..."
           for i in $(seq 1 60); do
             if curl -fs "$EP/_localstack/health" > /dev/null; then
