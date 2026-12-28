@@ -1,0 +1,94 @@
+name: Security
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+
+permissions:
+  contents: read
+
+jobs:
+  # Full-history secret scan: a leaked key in an old commit is still leaked.
+  gitleaks:
+    name: gitleaks (secret scan)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - uses: gitleaks/gitleaks-action@v2
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+
+  # IaC misconfiguration scan. Full results land in the Security tab as SARIF;
+  # the build itself only breaks on HIGH/CRITICAL so low-severity noise never
+  # blocks a PR silently — it stays visible in Code Scanning instead.
+  trivy:
+    name: trivy config (SARIF + gate)
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      security-events: write
+    steps:
+      - uses: actions/checkout@v4
+      - name: Scan (all severities -> SARIF)
+        uses: aquasecurity/trivy-action@0.28.0
+        with:
+          scan-type: config
+          scan-ref: .
+          format: sarif
+          output: trivy-results.sarif
+          exit-code: "0"
+      - name: Upload to Code Scanning
+        uses: github/codeql-action/upload-sarif@v3
+        with:
+          sarif_file: trivy-results.sarif
+          category: trivy-config
+      - name: Gate on HIGH/CRITICAL
+        uses: aquasecurity/trivy-action@0.28.0
+        with:
+          scan-type: config
+          scan-ref: .
+          format: table
+          severity: HIGH,CRITICAL
+          exit-code: "1"
+
+  # Policy scan with documented risk acceptances (.checkov.yaml). Any finding
+  # not explicitly accepted there fails the build.
+  checkov:
+    name: checkov (SARIF + gate)
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      security-events: write
+    steps:
+      - uses: actions/checkout@v4
+      - uses: bridgecrewio/checkov-action@v12
+        with:
+          config_file: .checkov.yaml
+          output_format: cli,sarif
+          output_file_path: console,results.sarif
+      - name: Upload to Code Scanning
+        if: always()
+        uses: github/codeql-action/upload-sarif@v3
+        with:
+          sarif_file: results.sarif
+          category: checkov
+
+  # Unit tests for the OPA policies themselves. The policies gate real plan
+  # JSON in the LocalStack workflow; this job proves the rules do what their
+  # names claim (deny the bad plan, pass the good one).
+  policy-tests:
+    name: conftest verify (OPA policy unit tests)
+    runs-on: ubuntu-latest
+    env:
+      CONFTEST_VERSION: 0.71.1
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install conftest
+        run: |
+          curl -sSfL "https://github.com/open-policy-agent/conftest/releases/download/v${CONFTEST_VERSION}/conftest_${CONFTEST_VERSION}_Linux_x86_64.tar.gz" \
+            | tar -xz conftest
+          sudo mv conftest /usr/local/bin/
+      - run: conftest verify --policy policy/terraform
