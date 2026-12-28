@@ -79,6 +79,18 @@ jobs:
           echo "0.0.0.0/0 targets: $DEFAULT_ROUTES"
           echo "$DEFAULT_ROUTES" | grep -q 'igw-'
 
+          FLOW_LOGS=$(aws --endpoint-url "$EP" ec2 describe-flow-logs \
+            --filter "Name=resource-id,Values=$VPC_ID" \
+            --query 'length(FlowLogs)')
+          echo "Flow logs on VPC: $FLOW_LOGS"
+          test "$FLOW_LOGS" -ge 1
+
+          DEFAULT_SG_RULES=$(aws --endpoint-url "$EP" ec2 describe-security-groups \
+            --filters "Name=vpc-id,Values=$VPC_ID" "Name=group-name,Values=default" \
+            --query 'length(SecurityGroups[0].IpPermissions) + length(SecurityGroups[0].IpPermissionsEgress)')
+          echo "Default SG rule count (expect 0 = locked down): $DEFAULT_SG_RULES"
+          test "$DEFAULT_SG_RULES" -eq 0
+
           echo "All resource checks passed."
 
       # The full dev root (ALB + ECS + RDS modules included) planned against
@@ -89,7 +101,19 @@ jobs:
           AWS_ENDPOINT_URL: http://localhost:4566
         run: |
           terraform -chdir=envs/dev init -backend=false -input=false
-          terraform -chdir=envs/dev plan -input=false
+          terraform -chdir=envs/dev plan -input=false -out=tfplan
+          terraform -chdir=envs/dev show -json tfplan > dev-plan.json
+
+      # OPA gate on the real plan JSON: policy/terraform denies world-open
+      # ports, public/unencrypted RDS, privileged or writable containers,
+      # auto-public subnets and Allow-*-on-* IAM before anything could apply.
+      - name: OPA policy gate (Conftest) on dev plan
+        env:
+          CONFTEST_VERSION: 0.71.1
+        run: |
+          curl -sSfL "https://github.com/open-policy-agent/conftest/releases/download/v${CONFTEST_VERSION}/conftest_${CONFTEST_VERSION}_Linux_x86_64.tar.gz" \
+            | tar -xz conftest
+          ./conftest test --policy policy/terraform dev-plan.json
 
       - name: Terraform destroy
         run: terraform -chdir=tests/localstack destroy -input=false -auto-approve
