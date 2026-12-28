@@ -104,7 +104,10 @@ jobs:
         env:
           AWS_ENDPOINT_URL: http://localhost:4566
         run: |
-          terraform -chdir=envs/dev init -backend=false -input=false
+          # Swap the S3 backend for throwaway local state (plan needs a real
+          # backend; -backend=false only suffices for validate).
+          printf 'terraform {\n  backend "local" {}\n}\n' > envs/dev/backend_override.tf
+          terraform -chdir=envs/dev init -input=false
           terraform -chdir=envs/dev plan -input=false -out=tfplan
           terraform -chdir=envs/dev show -json tfplan > dev-plan.json
 
