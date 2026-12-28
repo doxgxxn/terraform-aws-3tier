@@ -94,6 +94,12 @@ variable "log_retention_days" {
   default     = 14
 }
 
+variable "readonly_root_filesystem" {
+  description = "Run the container with a read-only root filesystem. Disable only for images that must write outside a mounted volume."
+  type        = bool
+  default     = true
+}
+
 variable "tags" {
   description = "Tags applied to all resources"
   type        = map(string)

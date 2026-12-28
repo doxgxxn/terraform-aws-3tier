@@ -91,5 +91,10 @@ resource "aws_db_instance" "this" {
   auto_minor_version_upgrade = true
   apply_immediately          = true
 
+  # Postgres server logs in CloudWatch: near-zero cost, required evidence
+  # trail for incident response.
+  enabled_cloudwatch_logs_exports = ["postgresql", "upgrade"]
+  copy_tags_to_snapshot           = true
+
   tags = var.tags
 }

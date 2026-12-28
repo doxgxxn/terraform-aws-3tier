@@ -36,6 +36,29 @@ variable "single_nat_gateway" {
   default     = true
 }
 
+variable "enable_flow_logs" {
+  description = "Send VPC flow logs to CloudWatch. REJECT-only by default keeps CloudWatch ingestion cost near zero on a demo workload."
+  type        = bool
+  default     = true
+}
+
+variable "flow_log_traffic_type" {
+  description = "Which traffic to capture in flow logs: ACCEPT, REJECT or ALL"
+  type        = string
+  default     = "REJECT"
+
+  validation {
+    condition     = contains(["ACCEPT", "REJECT", "ALL"], var.flow_log_traffic_type)
+    error_message = "flow_log_traffic_type must be ACCEPT, REJECT or ALL."
+  }
+}
+
+variable "flow_log_retention_days" {
+  description = "CloudWatch retention for flow logs"
+  type        = number
+  default     = 30
+}
+
 variable "tags" {
   description = "Tags applied to all resources"
   type        = map(string)
